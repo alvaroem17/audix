@@ -89,8 +89,13 @@ function showTools(t) {
   // La versión de yt-dlp siempre a la vista: es el dato que explica casi todos
   // los fallos de descarga, y el botón de actualizar tiene que estar a mano.
   box.textContent = `yt-dlp ${t.ytdlp.version || "?"} `;
-  box.title = `${t.ytdlp.path}\nffmpeg ${t.ffmpeg.version} — ${t.ffmpeg.path}`;
+  box.title =
+    `${t.ytdlp.path}\nffmpeg ${t.ffmpeg.version} — ${t.ffmpeg.path}` +
+    (t.deno.found ? `\ndeno ${t.deno.version} — ${t.deno.path}` : "\nsin deno");
   addAction(box, "Actualizar", "update_ytdlp");
+  // deno no bloquea (yt-dlp descarga sin él), pero sin él YouTube da menos
+  // formatos y más 403: se ofrece al lado, sin sacar la pantalla de preparación.
+  if (!t.deno.found) addAction(box, "Instalar deno", "install_tools");
   avisarSiEsViejo(t.ytdlp.version);
 }
 
