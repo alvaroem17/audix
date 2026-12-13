@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Comprueba que las descargas que hace la app siguen vivas y sirven.
 #
-# La app no empaqueta ffmpeg ni yt-dlp: se los baja al primer arranque de los
+# La app no empaqueta ffmpeg, yt-dlp ni deno: se los baja al primer arranque de los
 # repos oficiales. Si una de esas URLs se cae o la build de ffmpeg pierde un
 # códec, la app deja de funcionar para todo el que la instale desde cero y no
 # nos enteraríamos. Por eso esto corre antes de publicar una versión.
@@ -17,22 +17,30 @@ echo "ffmpeg fijado en el código: $FFMPEG_TAG"
 
 FF="https://github.com/eugeneware/ffmpeg-static/releases/download/$FFMPEG_TAG"
 YT="https://github.com/yt-dlp/yt-dlp/releases/latest/download"
+DN="https://github.com/denoland/deno/releases/latest/download"
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 get() { curl -fsSL --retry 3 -o "$1" "$2"; }
 
 case "${1:-}" in
-  windows) get "$OUT/ffmpeg.exe" "$FF/ffmpeg-win32-x64"; get "$OUT/yt-dlp.exe" "$YT/yt-dlp.exe" ;;
+  windows) get "$OUT/ffmpeg.exe" "$FF/ffmpeg-win32-x64"; get "$OUT/yt-dlp.exe" "$YT/yt-dlp.exe"
+           get "$OUT/deno.zip" "$DN/deno-x86_64-pc-windows-msvc.zip" ;;
   macos)
     arch=$([ "$(uname -m)" = "arm64" ] && echo darwin-arm64 || echo darwin-x64)
-    get "$OUT/ffmpeg" "$FF/ffmpeg-$arch"; get "$OUT/yt-dlp" "$YT/yt-dlp_macos" ;;
-  linux)   get "$OUT/ffmpeg" "$FF/ffmpeg-linux-x64"; get "$OUT/yt-dlp" "$YT/yt-dlp_linux" ;;
+    cpu=$([ "$(uname -m)" = "arm64" ] && echo aarch64 || echo x86_64)
+    get "$OUT/ffmpeg" "$FF/ffmpeg-$arch"; get "$OUT/yt-dlp" "$YT/yt-dlp_macos"
+    get "$OUT/deno.zip" "$DN/deno-$cpu-apple-darwin.zip" ;;
+  linux)   get "$OUT/ffmpeg" "$FF/ffmpeg-linux-x64"; get "$OUT/yt-dlp" "$YT/yt-dlp_linux"
+           get "$OUT/deno.zip" "$DN/deno-x86_64-unknown-linux-gnu.zip" ;;
   *) echo "uso: $0 windows|macos|linux" >&2; exit 2 ;;
 esac
+# deno viene en zip con el ejecutable suelto en la raíz, que es lo que la app saca.
+(cd "$OUT" && unzip -q deno.zip && rm deno.zip)
 chmod +x "$OUT"/*
 
 FFBIN=$(ls "$OUT"/ffmpeg*)
 YTBIN=$(ls "$OUT"/yt-dlp*)
+DNBIN=$(ls "$OUT"/deno*)
 
 # Sin estos códecs la app no puede producir alguno de sus formatos de salida.
 encoders=$("$FFBIN" -hide_banner -encoders)
@@ -41,4 +49,5 @@ for c in libmp3lame aac libopus libvorbis flac pcm_s16le; do
 done
 echo "ffmpeg $("$FFBIN" -version | head -1 | cut -d' ' -f3): los 6 códecs presentes"
 echo "yt-dlp $("$YTBIN" --version)"
+echo "$("$DNBIN" --version | head -1)"
 echo "Las descargas de la app funcionan."

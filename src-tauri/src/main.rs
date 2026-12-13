@@ -1,8 +1,10 @@
 // Sin consola detrás de la ventana en Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod queue;
 mod tools;
 
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -11,6 +13,8 @@ use std::sync::{mpsc, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
+
+use queue::{Cancelar, Cola, Vista};
 
 /// Extensiones que se consideran vídeo al recorrer una carpeta.
 const VIDEO_EXT: &[&str] = &[
@@ -42,12 +46,54 @@ fn codec_of(fmt: &str) -> Option<(&'static str, bool)> {
 
 // ------------------------------------------------------------------ estado
 
-/// Un único trabajo a la vez: el proceso en curso y las banderas para pararlo.
+/// Conversión o preparación de herramientas: un único trabajo a la vez, con el
+/// proceso en curso y las banderas para pararlo. Las descargas van aparte.
 #[derive(Default)]
 struct Jobs {
     child: Mutex<Option<Child>>,
     cancel: AtomicBool,
     busy: AtomicBool,
+}
+
+/// Lo que hace falta para lanzar una descarga. Las rutas de yt-dlp y ffmpeg se
+/// buscan al arrancarla, no al encolarla: si entre medias se actualiza yt-dlp,
+/// las que estaban esperando usan ya la versión nueva.
+#[derive(Clone, PartialEq, Debug)]
+struct Peticion {
+    url: String,
+    dir: PathBuf,
+    audio: bool,
+    format: String,
+    bitrate: String,
+    height: String,
+}
+
+/// Simultáneas al abrir la app, hasta que la interfaz mande la preferencia guardada.
+const SIMULTANEAS: usize = 2;
+
+/// La cola de descargas y los procesos de las que están bajando.
+struct Descargas {
+    cola: Mutex<Cola<Peticion>>,
+    hijos: Mutex<HashMap<u64, Child>>,
+    /// Mientras se actualiza yt-dlp no arranca ninguna: el binario se está reescribiendo.
+    retener: AtomicBool,
+}
+
+impl Default for Descargas {
+    fn default() -> Self {
+        Self {
+            cola: Mutex::new(Cola::new(SIMULTANEAS)),
+            hijos: Mutex::new(HashMap::new()),
+            retener: AtomicBool::new(false),
+        }
+    }
+}
+
+#[derive(Serialize, Clone)]
+struct Avance {
+    id: u64,
+    valor: f64,
+    texto: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -74,6 +120,7 @@ struct Tool {
 struct ToolStatus {
     ffmpeg: Tool,
     ytdlp: Tool,
+    deno: Tool,
     dir: String,
 }
 
@@ -187,6 +234,47 @@ fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
+/// Sigue la salida de un proceso y saca el avance de ese trabajo (0 a 1).
+/// Dentro de una playlist el porcentaje que da yt-dlp es el del vídeo actual,
+/// así que se recuerda en qué vídeo va para no reiniciar la barra con cada uno.
+#[derive(Default)]
+struct Seguidor {
+    item: Option<(usize, usize)>,
+}
+
+impl Seguidor {
+    /// `Some((avance, texto))` si la línea es de progreso; `None` si es para el registro.
+    fn linea(&mut self, line: &str) -> Option<(f64, String)> {
+        if let Some(pos) = playlist_item(line) {
+            self.item = Some(pos);
+        }
+        let p = pct(line)?;
+        Some(match self.item {
+            Some((n, m)) => (
+                (n as f64 - 1.0 + p / 100.0) / m as f64,
+                format!("{n} de {m} · {}", clip(line, 80)),
+            ),
+            None => (p / 100.0, clip(line, 80)),
+        })
+    }
+}
+
+/// Nombre que enseñar de una descarga, sacado de la salida de yt-dlp. El de la
+/// playlist manda (`true`); el de un vídeo sólo vale si no había otro.
+fn titulo_de(line: &str) -> Option<(String, bool)> {
+    if let Some(t) = line.strip_prefix("[download] Downloading playlist: ") {
+        return Some((t.trim().to_string(), true));
+    }
+    let ruta = line.strip_prefix("[download] Destination: ")?;
+    let stem = Path::new(ruta.trim()).file_stem()?.to_string_lossy();
+    // La plantilla añade « [id]» al final; para leerlo sobra.
+    let t = match stem.rfind(" [") {
+        Some(i) if stem.ends_with(']') && i > 0 => &stem[..i],
+        _ => &stem,
+    };
+    Some((t.to_string(), false))
+}
+
 /// En Windows, los procesos hijos abrirían una consola negra en cada archivo.
 #[cfg(windows)]
 pub fn hide_console(cmd: &mut Command) {
@@ -231,10 +319,14 @@ fn ffmpeg_argv(
 
 /// Comando de yt-dlp. Los vídeos que pertenecen a una playlist van a una
 /// subcarpeta con el nombre de ésta; los sueltos, directos al destino.
+///
+/// Con `deno`, yt-dlp lo usa para los retos de JavaScript de YouTube; sin él
+/// avisa de que faltan formatos y los 403 son más probables.
 #[allow(clippy::too_many_arguments)]
 fn ytdlp_argv(
     ytdlp: &str,
     ffmpeg: &str,
+    deno: Option<&str>,
     url: &str,
     dir: &Path,
     audio: bool,
@@ -254,6 +346,9 @@ fn ytdlp_argv(
         "-o".into(),
         OUT_TEMPLATE.into(),
     ];
+    if let Some(deno) = deno {
+        argv.extend(["--js-runtimes".into(), format!("deno:{deno}")]);
+    }
     if audio {
         argv.extend([
             "-x".into(),
@@ -313,28 +408,14 @@ fn run_one(app: &AppHandle, argv: &[String], index: usize, total: usize) -> Resu
     *state.child.lock().unwrap() = Some(child);
 
     // ffmpeg no informa de porcentaje: ahí la barra avanza por archivos.
-    let mut item: Option<(usize, usize)> = None;
+    let mut seguidor = Seguidor::default();
     for line in rx {
-        if let Some(pos) = playlist_item(&line) {
-            item = Some(pos);
-        }
-        match pct(&line) {
-            Some(p) => {
-                // Dentro de una playlist, el porcentaje es el del vídeo actual.
-                let avance = match item {
-                    Some((n, m)) => (n as f64 - 1.0 + p / 100.0) / m as f64,
-                    None => p / 100.0,
-                };
-                let dentro = match item {
-                    Some((n, m)) => format!("{n} de {m} · "),
-                    None => String::new(),
-                };
-                progress(
-                    app,
-                    ((index as f64 + avance) / total as f64).min(1.0),
-                    format!("{}/{} · {dentro}{}", index + 1, total, clip(&line, 80)),
-                );
-            }
+        match seguidor.linea(&line) {
+            Some((avance, texto)) => progress(
+                app,
+                ((index as f64 + avance) / total as f64).min(1.0),
+                format!("{}/{} · {texto}", index + 1, total),
+            ),
             None => log(app, line),
         }
     }
@@ -349,15 +430,7 @@ fn run_one(app: &AppHandle, argv: &[String], index: usize, total: usize) -> Resu
     }
 }
 
-/// Qué contar al terminar. Una descarga es un solo trabajo aunque baje una
-/// playlist entera, así que decir «1 completado» engañaría.
-#[derive(Clone, Copy)]
-enum Resumen {
-    Archivos,
-    Descarga,
-}
-
-fn run_jobs(app: AppHandle, jobs: Vec<(String, Vec<String>)>, resumen: Resumen) {
+fn run_jobs(app: AppHandle, jobs: Vec<(String, Vec<String>)>) {
     std::thread::spawn(move || {
         app.state::<Jobs>().cancel.store(false, Ordering::SeqCst);
         set_busy(&app, true);
@@ -395,16 +468,181 @@ fn run_jobs(app: AppHandle, jobs: Vec<(String, Vec<String>)>, resumen: Resumen) 
         }
 
         let cancelled = app.state::<Jobs>().cancel.load(Ordering::SeqCst);
-        let msg = match (cancelled, resumen, fail) {
-            (true, _, _) => "Cancelado".to_string(),
-            (_, Resumen::Archivos, 0) => format!("{ok} archivo(s) convertido(s)"),
-            (_, Resumen::Archivos, _) => format!("{ok} convertido(s), {fail} con error"),
-            (_, Resumen::Descarga, 0) => "Descarga terminada".to_string(),
-            (_, Resumen::Descarga, _) => "La descarga terminó con errores".to_string(),
+        let msg = match (cancelled, fail) {
+            (true, _) => "Cancelado".to_string(),
+            (_, 0) => format!("{ok} archivo(s) convertido(s)"),
+            (_, _) => format!("{ok} convertido(s), {fail} con error"),
         };
         progress(&app, if cancelled { 0.0 } else { 1.0 }, msg);
         set_busy(&app, false);
     });
+}
+
+// ------------------------------------------------------- cola de descargas
+
+fn emitir_cola(app: &AppHandle) {
+    let vista = app.state::<Descargas>().cola.lock().unwrap().vista();
+    let _ = app.emit("cola", vista);
+}
+
+/// Arranca las descargas que quepan. Se llama al encolar, al terminar una,
+/// al cambiar el límite y al acabar de actualizar yt-dlp.
+fn despachar(app: &AppHandle) {
+    let d = app.state::<Descargas>();
+    if d.retener.load(Ordering::SeqCst) {
+        return;
+    }
+    let nuevas = d.cola.lock().unwrap().arrancar();
+    for (id, peticion) in nuevas {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            log(&app, format!("\n▶ #{id} {}", peticion.url));
+            let mut res = descargar(&app, id, &peticion);
+            if matches!(&res, Err(e) if rechazo_puntual(e)) && esperar_reintento(&app, id) {
+                res = descargar(&app, id, &peticion);
+            }
+            match &res {
+                Ok(()) => log(&app, format!("✔ #{id} hecha")),
+                Err(e) => log(&app, format!("✖ #{id} {}", e.lines().next().unwrap_or(""))),
+            }
+            app.state::<Descargas>()
+                .cola
+                .lock()
+                .unwrap()
+                .terminar(id, res);
+            emitir_cola(&app);
+            despachar(&app);
+        });
+    }
+    emitir_cola(app);
+}
+
+/// YouTube rechaza a veces una descarga con un 403 que al rato ya no da: pasa
+/// más con varias a la vez. Ese caso merece un segundo intento antes de darla
+/// por fallida.
+fn rechazo_puntual(error: &str) -> bool {
+    error.contains("HTTP Error 403")
+}
+
+/// Avisa, espera un poco y dice si sigue teniendo sentido reintentar (no la
+/// han cancelado mientras tanto).
+fn esperar_reintento(app: &AppHandle, id: u64) -> bool {
+    log(
+        app,
+        format!("↻ #{id} YouTube devolvió 403; se reintenta sola"),
+    );
+    let d = app.state::<Descargas>();
+    d.cola
+        .lock()
+        .unwrap()
+        .progreso(id, 0.0, "Rechazada por YouTube, reintentando…".into());
+    emitir_cola(app);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let cancelada = d.cola.lock().unwrap().cancelando(id);
+    !cancelada
+}
+
+/// Ejecuta una descarga de la cola hasta que acaba. El error lleva las últimas
+/// líneas de la salida, que es donde yt-dlp explica qué ha pasado.
+fn descargar(app: &AppHandle, id: u64, p: &Peticion) -> Result<(), String> {
+    let ruta = |n: &str| {
+        tools::find(app, n)
+            .map(|p| p.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("Falta {n}. Pulsa «Descargar herramientas»."))
+    };
+    // Opcional: sin deno la descarga funciona, aunque con menos formatos.
+    let deno = tools::find_deno(app).map(|p| p.to_string_lossy().into_owned());
+    let argv = ytdlp_argv(
+        &ruta("yt-dlp")?,
+        &ruta("ffmpeg")?,
+        deno.as_deref(),
+        &p.url,
+        &p.dir,
+        p.audio,
+        &p.format,
+        &p.bitrate,
+        &p.height,
+    );
+
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("no se pudo ejecutar «{}»: {e}", argv[0]))?;
+    let (tx, rx) = mpsc::channel();
+    pump(child.stdout.take(), tx.clone());
+    pump(child.stderr.take(), tx);
+
+    let d = app.state::<Descargas>();
+    d.hijos.lock().unwrap().insert(id, child);
+    // Si la cancelaron mientras arrancaba, el kill no encontró el proceso.
+    if d.cola.lock().unwrap().cancelando(id) {
+        if let Some(c) = d.hijos.lock().unwrap().get_mut(&id) {
+            let _ = c.kill();
+        }
+    }
+
+    let mut seguidor = Seguidor::default();
+    let mut ultimas: VecDeque<String> = VecDeque::new();
+    for line in rx {
+        if let Some((titulo, manda)) = titulo_de(&line) {
+            d.cola.lock().unwrap().titulo(id, titulo, manda);
+            emitir_cola(app);
+        }
+        match seguidor.linea(&line) {
+            Some((valor, texto)) => {
+                let texto = texto.trim_start_matches("[download]").trim().to_string();
+                d.cola.lock().unwrap().progreso(id, valor, texto.clone());
+                let _ = app.emit("cola-progreso", Avance { id, valor, texto });
+            }
+            None => {
+                log(app, format!("[#{id}] {line}"));
+                if ultimas.len() == 15 {
+                    ultimas.pop_front();
+                }
+                ultimas.push_back(line);
+            }
+        }
+    }
+
+    let child = d.hijos.lock().unwrap().remove(&id);
+    let code = match child {
+        Some(mut c) => c.wait().map_err(|e| e.to_string())?.code().unwrap_or(-1),
+        None => -1,
+    };
+    if code == 0 {
+        Ok(())
+    } else {
+        let detalle: Vec<String> = ultimas.into_iter().collect();
+        Err(format!("código {code}\n{}", detalle.join("\n")))
+    }
+}
+
+/// Las herramientas no se pueden tocar con una descarga usando yt-dlp: en
+/// Windows ni siquiera deja reescribir un .exe en marcha. Mientras se
+/// actualizan, la cola se queda quieta.
+fn reservar_herramientas(app: &AppHandle) -> Result<(), String> {
+    if app.state::<Jobs>().busy.load(Ordering::SeqCst) {
+        return Err("Ya hay un trabajo en curso".into());
+    }
+    let d = app.state::<Descargas>();
+    d.retener.store(true, Ordering::SeqCst);
+    if d.cola.lock().unwrap().en_curso() > 0 {
+        d.retener.store(false, Ordering::SeqCst);
+        return Err("Espera a que terminen las descargas en curso (o cancélalas)".into());
+    }
+    Ok(())
+}
+
+fn soltar_herramientas(app: &AppHandle) {
+    app.state::<Descargas>()
+        .retener
+        .store(false, Ordering::SeqCst);
+    despachar(app);
 }
 
 // ------------------------------------------------------------- comandos
@@ -426,7 +664,12 @@ fn scan(paths: Vec<String>) -> Vec<Entry> {
 }
 
 fn tool_info(app: &AppHandle, name: &str) -> Tool {
-    match tools::find(app, name) {
+    let found = if name == "deno" {
+        tools::find_deno(app)
+    } else {
+        tools::find(app, name)
+    };
+    match found {
         Some(p) => Tool {
             found: true,
             version: tools::version(&p).unwrap_or_default(),
@@ -445,17 +688,42 @@ fn tool_status(app: AppHandle) -> ToolStatus {
     ToolStatus {
         ffmpeg: tool_info(&app, "ffmpeg"),
         ytdlp: tool_info(&app, "yt-dlp"),
+        deno: tool_info(&app, "deno"),
         dir: tools::bin_dir(&app).to_string_lossy().into_owned(),
     }
+}
+
+#[derive(Serialize)]
+struct Novedad {
+    instalada: String,
+    ultima: String,
+    hay_nueva: bool,
+}
+
+/// Compara el yt-dlp instalado con el último publicado. Va por GitHub, así que
+/// corre fuera del hilo de la ventana para no congelarla si la red va lenta.
+#[tauri::command]
+async fn check_ytdlp(app: AppHandle) -> Result<Novedad, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let instalada = tools::find(&app, "yt-dlp")
+            .and_then(|p| tools::version(&p))
+            .unwrap_or_default();
+        let ultima = tools::latest_ytdlp()?;
+        Ok(Novedad {
+            hay_nueva: tools::hay_nueva(&instalada, &ultima),
+            instalada,
+            ultima,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Fuerza la descarga de la última versión de yt-dlp. Es la respuesta a los
 /// errores 403 de YouTube, que casi siempre significan «yt-dlp desactualizado».
 #[tauri::command]
 fn update_ytdlp(app: AppHandle) -> Result<(), String> {
-    if app.state::<Jobs>().busy.load(Ordering::SeqCst) {
-        return Err("Ya hay un trabajo en curso".into());
-    }
+    reservar_herramientas(&app)?;
     std::thread::spawn(move || {
         set_busy(&app, true);
         match tools::update_ytdlp(&app) {
@@ -467,15 +735,14 @@ fn update_ytdlp(app: AppHandle) -> Result<(), String> {
         }
         let _ = app.emit("tools", tool_status(app.clone()));
         set_busy(&app, false);
+        soltar_herramientas(&app);
     });
     Ok(())
 }
 
 #[tauri::command]
 fn install_tools(app: AppHandle) -> Result<(), String> {
-    if app.state::<Jobs>().busy.load(Ordering::SeqCst) {
-        return Err("Ya hay un trabajo en curso".into());
-    }
+    reservar_herramientas(&app)?;
     std::thread::spawn(move || {
         set_busy(&app, true);
         match tools::install(&app) {
@@ -487,6 +754,7 @@ fn install_tools(app: AppHandle) -> Result<(), String> {
         }
         let _ = app.emit("tools", tool_status(app.clone()));
         set_busy(&app, false);
+        soltar_herramientas(&app);
     });
     Ok(())
 }
@@ -542,51 +810,115 @@ fn convert(
         );
         jobs.push((format!("{} → {}", file_name(&src), file_name(&dst)), argv));
     }
-    run_jobs(app, jobs, Resumen::Archivos);
+    run_jobs(app, jobs);
     Ok(())
 }
 
+/// Separa lo pegado en enlaces: uno por línea o separados por espacios.
+fn enlaces(texto: &str) -> Result<Vec<String>, String> {
+    let urls: Vec<String> = texto.split_whitespace().map(str::to_string).collect();
+    if urls.is_empty() {
+        return Err("Pega una URL válida".into());
+    }
+    if let Some(mala) = urls.iter().find(|u| !u.starts_with("http")) {
+        return Err(format!("«{}» no parece un enlace", clip(mala, 60)));
+    }
+    Ok(urls)
+}
+
+#[derive(Serialize)]
+struct Encolado {
+    nuevas: usize,
+    repetidas: usize,
+}
+
+/// Añade a la cola uno o varios enlaces con las mismas opciones.
 #[tauri::command]
-fn download(
+#[allow(clippy::too_many_arguments)]
+fn encolar(
     app: AppHandle,
-    url: String,
+    urls: String,
     audio: bool,
     format: String,
     bitrate: String,
     height: String,
     outdir: String,
-) -> Result<(), String> {
-    if app.state::<Jobs>().busy.load(Ordering::SeqCst) {
-        return Err("Ya hay un trabajo en curso".into());
+) -> Result<Encolado, String> {
+    let urls = enlaces(&urls)?;
+    for n in ["yt-dlp", "ffmpeg"] {
+        tools::find(&app, n)
+            .ok_or_else(|| format!("Falta {n}. Pulsa «Descargar herramientas»."))?;
     }
-    let url = url.trim().to_string();
-    if !url.starts_with("http") {
-        return Err("Pega una URL válida".into());
-    }
-    let ytdlp = tools::find(&app, "yt-dlp")
-        .ok_or("Falta yt-dlp. Pulsa «Descargar herramientas».")?
-        .to_string_lossy()
-        .into_owned();
-    let ffmpeg = tools::find(&app, "ffmpeg")
-        .ok_or("Falta ffmpeg. Pulsa «Descargar herramientas».")?
-        .to_string_lossy()
-        .into_owned();
-
-    let dir = PathBuf::from(&outdir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("no se pudo crear {outdir}: {e}"))?;
-
     if audio {
         codec_of(&format).ok_or("Formato desconocido")?;
     }
-    let argv = ytdlp_argv(
-        &ytdlp, &ffmpeg, &url, &dir, audio, &format, &bitrate, &height,
-    );
-    run_jobs(
-        app,
-        vec![(format!("Descargando {}", clip(&url, 70)), argv)],
-        Resumen::Descarga,
-    );
+    let dir = PathBuf::from(&outdir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("no se pudo crear {outdir}: {e}"))?;
+
+    let mut res = Encolado {
+        nuevas: 0,
+        repetidas: 0,
+    };
+    {
+        let d = app.state::<Descargas>();
+        let mut cola = d.cola.lock().unwrap();
+        for url in urls {
+            let p = Peticion {
+                url: url.clone(),
+                dir: dir.clone(),
+                audio,
+                format: format.clone(),
+                bitrate: bitrate.clone(),
+                height: height.clone(),
+            };
+            match cola.add(&url, &outdir, p) {
+                Ok(_) => res.nuevas += 1,
+                Err(_) => res.repetidas += 1,
+            }
+        }
+    }
+    despachar(&app);
+    Ok(res)
+}
+
+#[tauri::command]
+fn cola(state: State<Descargas>) -> Vista {
+    state.cola.lock().unwrap().vista()
+}
+
+#[tauri::command]
+fn cancelar_descarga(app: AppHandle, id: u64) {
+    let d = app.state::<Descargas>();
+    let accion = d.cola.lock().unwrap().cancelar(id);
+    if accion == Cancelar::Matar {
+        if let Some(c) = d.hijos.lock().unwrap().get_mut(&id) {
+            let _ = c.kill();
+        }
+    }
+    emitir_cola(&app);
+}
+
+#[tauri::command]
+fn reintentar_descarga(app: AppHandle, id: u64) -> Result<(), String> {
+    app.state::<Descargas>()
+        .cola
+        .lock()
+        .unwrap()
+        .reintentar(id)?;
+    despachar(&app);
     Ok(())
+}
+
+#[tauri::command]
+fn limpiar_cola(app: AppHandle) {
+    app.state::<Descargas>().cola.lock().unwrap().limpiar();
+    emitir_cola(&app);
+}
+
+#[tauri::command]
+fn set_simultaneas(app: AppHandle, n: usize) {
+    app.state::<Descargas>().cola.lock().unwrap().set_max(n);
+    despachar(&app);
 }
 
 #[tauri::command]
@@ -602,18 +934,38 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Jobs::default())
+        .manage(Descargas::default())
         .invoke_handler(tauri::generate_handler![
             scan,
             tool_status,
             install_tools,
             update_ytdlp,
+            check_ytdlp,
             default_out,
             convert,
-            download,
+            encolar,
+            cola,
+            cancelar_descarga,
+            reintentar_descarga,
+            limpiar_cola,
+            set_simultaneas,
             cancel
         ])
-        .run(tauri::generate_context!())
-        .expect("error al arrancar Audix");
+        .build(tauri::generate_context!())
+        .expect("error al arrancar Audix")
+        .run(|app, ev| {
+            // Al cerrar la ventana no deben quedar yt-dlp ni ffmpeg bajando por detrás.
+            if let tauri::RunEvent::Exit = ev {
+                let d = app.state::<Descargas>();
+                d.retener.store(true, Ordering::SeqCst);
+                for c in d.hijos.lock().unwrap().values_mut() {
+                    let _ = c.kill();
+                }
+                if let Some(c) = app.state::<Jobs>().child.lock().unwrap().as_mut() {
+                    let _ = c.kill();
+                }
+            }
+        });
 }
 
 #[cfg(test)]
@@ -665,6 +1017,61 @@ mod tests {
     }
 
     #[test]
+    fn el_avance_de_una_playlist_no_se_reinicia_con_cada_video() {
+        let mut s = Seguidor::default();
+        assert_eq!(s.linea("[youtube] abc: Downloading webpage"), None);
+        assert_eq!(s.linea("[download] Downloading item 2 of 4"), None);
+        let (v, texto) = s.linea("[download]  50.0% of 10MiB").unwrap();
+        assert!((v - 0.375).abs() < 1e-9, "2.º de 4 a la mitad: {v}");
+        assert!(texto.starts_with("2 de 4 · "), "{texto}");
+
+        let mut suelto = Seguidor::default();
+        let (v, texto) = suelto.linea("[download]  42.0% of 1MiB").unwrap();
+        assert!((v - 0.42).abs() < 1e-9);
+        assert_eq!(texto, "[download]  42.0% of 1MiB");
+    }
+
+    #[test]
+    fn titulo_desde_la_salida_de_ytdlp() {
+        assert_eq!(
+            titulo_de("[download] Downloading playlist: Mis temas"),
+            Some(("Mis temas".into(), true))
+        );
+        assert_eq!(
+            titulo_de("[download] Destination: /out/Lista/Canción [abc123].webm"),
+            Some(("Canción".into(), false))
+        );
+        assert_eq!(
+            titulo_de("[download] Destination: /out/[Live] sin id.mp4"),
+            Some(("[Live] sin id".into(), false)),
+            "un corchete al principio es parte del título"
+        );
+        assert_eq!(titulo_de("[download]  42.3% of 10MiB"), None);
+    }
+
+    #[test]
+    fn solo_el_403_se_reintenta_solo() {
+        assert!(rechazo_puntual(
+            "código 1\nERROR: unable to download video data: HTTP Error 403: Forbidden"
+        ));
+        assert!(!rechazo_puntual("código 1\nERROR: Private video"));
+        assert!(!rechazo_puntual("código 1\nERROR: Unsupported URL"));
+    }
+
+    #[test]
+    fn varios_enlaces_pegados_de_golpe() {
+        assert_eq!(
+            enlaces("https://a/1\n  https://b/2 \r\nhttps://c/3\n").unwrap(),
+            ["https://a/1", "https://b/2", "https://c/3"]
+        );
+        assert!(enlaces("  \n ").is_err());
+        assert!(
+            enlaces("https://a/1\nhola").is_err(),
+            "no se cuela texto suelto"
+        );
+    }
+
+    #[test]
     fn reconoce_videos_sin_importar_mayusculas() {
         assert!(is_video(Path::new("a.MP4")));
         assert!(is_video(Path::new("a.mkv")));
@@ -693,6 +1100,7 @@ mod tests {
         let a = ytdlp_argv(
             "yt-dlp",
             "ffmpeg",
+            None,
             "https://x/y",
             dir,
             true,
@@ -708,6 +1116,7 @@ mod tests {
         let v = ytdlp_argv(
             "yt-dlp",
             "ffmpeg",
+            None,
             "https://x/y",
             dir,
             false,
@@ -722,6 +1131,7 @@ mod tests {
         let best = ytdlp_argv(
             "yt-dlp",
             "ffmpeg",
+            None,
             "https://x/y",
             dir,
             false,
@@ -733,6 +1143,32 @@ mod tests {
             best[best.iter().position(|x| x == "-f").unwrap() + 1],
             "bv*+ba/b"
         );
+        assert!(
+            !best.contains(&"--js-runtimes".to_string()),
+            "sin deno no se le pasa runtime"
+        );
+    }
+
+    /// Con deno, yt-dlp tiene que recibir su ruta exacta: si se le deja buscarlo
+    /// por su cuenta no ve el de la carpeta de la app (salvo en Windows) y vuelve
+    /// el aviso de «No supported JavaScript runtime».
+    #[test]
+    fn comando_de_ytdlp_con_deno() {
+        let a = ytdlp_argv(
+            "yt-dlp",
+            "ffmpeg",
+            Some("/datos/bin/deno"),
+            "https://x/y",
+            Path::new("/out"),
+            true,
+            "mp3",
+            "320k",
+            "mejor",
+        );
+        assert!(a
+            .windows(2)
+            .any(|w| w == ["--js-runtimes", "deno:/datos/bin/deno"]));
+        assert_eq!(a.last().unwrap(), "https://x/y");
     }
 
     /// Prueba de verdad: genera un vídeo con ffmpeg y lo convierte a mp3 con el
