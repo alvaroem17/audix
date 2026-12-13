@@ -35,7 +35,9 @@ case "${1:-}" in
   *) echo "uso: $0 windows|macos|linux" >&2; exit 2 ;;
 esac
 # deno viene en zip con el ejecutable suelto en la raíz, que es lo que la app saca.
-(cd "$OUT" && unzip -q deno.zip && rm deno.zip)
+# Con Python y no con unzip: el bash de los runners de Windows no trae unzip.
+PY=$(command -v python3 || command -v python)
+(cd "$OUT" && "$PY" -m zipfile -e deno.zip . && rm deno.zip)
 chmod +x "$OUT"/*
 
 FFBIN=$(ls "$OUT"/ffmpeg*)
