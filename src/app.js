@@ -7,6 +7,7 @@ const { revealItemInDir } = window.__TAURI__.opener;
 const FORMATS = ["mp3", "m4a", "opus", "ogg", "flac", "wav"];
 const BITRATES = ["128k", "192k", "256k", "320k"];
 const HEIGHTS = ["mejor", "2160", "1440", "1080", "720", "480"];
+const PARALLEL = ["1", "2", "3", "4"];
 // Los formatos sin pérdida ignoran el bitrate.
 const LOSSLESS = ["flac", "wav"];
 
@@ -34,6 +35,10 @@ let downloadOut = "";
 let busy = false;
 let lastOut = "";
 let tab = "convert";
+// Lo último que dijo la conversión (o la preparación de herramientas), para
+// poder volver a enseñarlo al cambiar de pestaña.
+let conv = { value: 0, status: "Listo" };
+let cola = { max: 2, filas: [] };
 
 // ---------------------------------------------------------------- arranque
 
@@ -42,6 +47,10 @@ fill($("cBitrate"), BITRATES, 1);
 fill($("dFormat"), FORMATS);
 fill($("dBitrate"), BITRATES, 1);
 fill($("dHeight"), HEIGHTS, 3);
+// La preferencia de simultáneas se recuerda entre sesiones.
+fill($("dParallel"), PARALLEL, PARALLEL.indexOf(localStorage.getItem("simultaneas") || "2"));
+invoke("set_simultaneas", { n: +$("dParallel").value });
+invoke("cola").then(pintarCola);
 
 invoke("default_out").then((p) => {
   downloadOut = p;
@@ -145,7 +154,7 @@ listen("tools", (e) => showTools(e.payload));
 // («403 Forbidden») no dice nada por sí solo. Se traduce a algo accionable.
 const PISTAS = [
   [/403|Forbidden|unable to download video data|nsig extraction failed|Sign in to confirm/i,
-   "Parece que yt-dlp está desactualizado: YouTube bloquea las versiones antiguas. Pulsa «Actualizar» arriba y vuelve a intentarlo."],
+   "YouTube ha rechazado la descarga (403). A menudo es puntual: pulsa ↻ para reintentar. Si se repite, pulsa «Actualizar» arriba: YouTube bloquea las versiones antiguas de yt-dlp."],
   [/is not a valid URL|Unsupported URL/i,
    "Ese enlace no lo reconoce yt-dlp. Comprueba que sea la dirección completa del vídeo o de la playlist."],
   [/Private video|members-only|This video is unavailable/i,
@@ -190,14 +199,20 @@ function render() {
   $("dOut").textContent = shortPath(downloadOut);
   $("dOut").title = downloadOut;
   const convirtiendo = tab === "convert";
-  $("go").textContent = busy
+  // Las descargas no bloquean el botón: lo que se pida con otras en marcha
+  // simplemente se pone a la cola.
+  const cancelable = busy && convirtiendo;
+  $("go").textContent = cancelable
     ? "Cancelar"
     : convirtiendo
       ? files.length
         ? `Convertir ${files.length} archivo(s)`
         : "Convertir"
-      : "Descargar";
-  $("go").classList.toggle("cancel", busy);
+      : activas().length
+        ? "Añadir a la cola"
+        : "Descargar";
+  $("go").classList.toggle("cancel", cancelable);
+  pintarPie();
 
   const lossless = LOSSLESS.includes($("cFormat").value);
   $("cBitrate").disabled = lossless;
@@ -243,6 +258,11 @@ $("dOut").onclick = async () => {
 $("cFormat").onchange = render;
 $("dFormat").onchange = render;
 
+$("dParallel").onchange = () => {
+  localStorage.setItem("simultaneas", $("dParallel").value);
+  invoke("set_simultaneas", { n: +$("dParallel").value });
+};
+
 $("dKind").onchange = () => {
   const audio = $("dKind").value === "audio";
   document.querySelectorAll(".audio-only").forEach((e) => e.classList.toggle("hidden", !audio));
@@ -261,7 +281,7 @@ getCurrentWebview().onDragDropEvent(({ payload }) => {
 // ------------------------------------------------------------------ acciones
 
 $("go").onclick = async () => {
-  if (busy) return invoke("cancel");
+  if (busy && tab === "convert") return invoke("cancel");
   try {
     if (tab === "convert") {
       await invoke("convert", {
@@ -272,15 +292,21 @@ $("go").onclick = async () => {
       });
       lastOut = convertOut || files[0]?.dir || "";
     } else {
-      await invoke("download", {
-        url: $("url").value,
+      const r = await invoke("encolar", {
+        urls: $("url").value,
         audio: $("dKind").value === "audio",
         format: $("dFormat").value,
         bitrate: $("dBitrate").value,
         height: $("dHeight").value,
         outdir: downloadOut,
       });
-      lastOut = downloadOut;
+      // Vaciar el campo deja claro que ya está en la cola y listo para el siguiente.
+      $("url").value = "";
+      if (r.repetidas) {
+        alert(r.nuevas
+          ? `${r.nuevas} añadida(s). ${r.repetidas} ya estaba(n) en la cola.`
+          : "Ese enlace ya está en la cola.");
+      }
     }
   } catch (e) {
     alert(e);
@@ -300,8 +326,8 @@ listen("log", ({ payload }) => {
 });
 
 listen("progress", ({ payload }) => {
-  $("bar").style.width = `${Math.round(payload.value * 100)}%`;
-  $("status").textContent = payload.status;
+  conv = payload;
+  pintarPie();
 });
 
 listen("busy", ({ payload }) => {
@@ -313,10 +339,117 @@ listen("busy", ({ payload }) => {
   }
   refreshTools();
   $("openOut").classList.toggle("hidden", !lastOut);
-  const msg = $("status").textContent.includes("error") ? pista($("log").textContent) : "";
+  const msg = conv.status.includes("error") ? pista($("log").textContent) : "";
   if (msg) {
     $("hint").textContent = msg;
     $("hint").classList.remove("hidden", "warn");
     showLog(true);
   }
+});
+
+// ------------------------------------------------------------ cola de descargas
+
+const activas = () => cola.filas.filter((f) => f.estado === "espera" || f.estado === "bajando");
+
+const ETIQUETA = {
+  espera: "En espera",
+  bajando: "",
+  hecho: "Hecha",
+  error: "Error",
+  cancelado: "Cancelada",
+};
+
+// La barra y el estado de abajo: la conversión si hay una en marcha o se está en
+// su pestaña; si no, el resumen de la cola.
+function pintarPie() {
+  let value = conv.value;
+  let status = conv.status;
+  if (tab === "download" && !busy && cola.filas.length) {
+    const act = activas();
+    const bajando = act.filter((f) => f.estado === "bajando").length;
+    const espera = act.length - bajando;
+    if (act.length) {
+      // Avance del lote: las terminadas cuentan como completas.
+      value = cola.filas.reduce((a, f) => a + (f.estado === "bajando" ? f.valor : f.estado === "espera" ? 0 : 1), 0)
+        / cola.filas.length;
+      status = `${bajando} bajando` + (espera ? ` · ${espera} en espera` : "");
+    } else {
+      const fallos = cola.filas.filter((f) => f.estado === "error").length;
+      const hechas = cola.filas.filter((f) => f.estado === "hecho").length;
+      value = 1;
+      status = fallos ? `${hechas} hecha(s), ${fallos} con error` : `${hechas} descarga(s) terminada(s)`;
+    }
+  }
+  $("bar").style.width = `${Math.round(value * 100)}%`;
+  $("status").textContent = status;
+}
+
+function pintarCola(v) {
+  cola = v;
+  if ($("dParallel").value !== String(v.max)) $("dParallel").value = String(v.max);
+  $("queueBox").classList.toggle("hidden", !v.filas.length);
+  const act = activas();
+  $("queueSummary").textContent = `Cola · ${v.filas.length - act.length} de ${v.filas.length} terminadas`;
+  $("queueCancel").classList.toggle("hidden", !act.length);
+  $("queueClear").classList.toggle("hidden", act.length === v.filas.length);
+
+  const ul = $("queue");
+  ul.innerHTML = "";
+  for (const f of v.filas) {
+    const li = document.createElement("li");
+    li.className = f.estado;
+    li.dataset.id = f.id;
+    li.innerHTML =
+      `<div class="q-main"><span class="nm"></span><span class="q-txt"></span>` +
+      `<div class="q-bar"><div></div></div><span class="q-hint"></span></div>`;
+    // Todo por textContent: un título de vídeo puede llevar cualquier cosa.
+    li.querySelector(".nm").textContent = f.titulo || f.url;
+    li.querySelector(".nm").title = `${f.url}\n→ ${f.dir}`;
+    pintarAvance(li, f);
+    if (f.estado === "error") {
+      const p = pista(f.error) || f.error.split("\n").filter(Boolean).pop() || "";
+      li.querySelector(".q-hint").textContent = p;
+      li.querySelector(".q-hint").title = f.error;
+    }
+    const botones = [];
+    if (f.estado === "hecho") botones.push(["📂", "Mostrar carpeta", () => revealItemInDir(f.dir).catch((e) => alert(e))]);
+    if (f.estado === "error" || f.estado === "cancelado")
+      botones.push(["↻", "Reintentar", () => invoke("reintentar_descarga", { id: f.id }).catch((e) => alert(e))]);
+    if (f.estado === "espera" || f.estado === "bajando")
+      botones.push(["✕", "Cancelar", () => invoke("cancelar_descarga", { id: f.id })]);
+    for (const [txt, title, fn] of botones) {
+      const b = document.createElement("button");
+      b.className = "icon";
+      b.textContent = txt;
+      b.title = title;
+      b.onclick = fn;
+      li.appendChild(b);
+    }
+    ul.appendChild(li);
+  }
+  render();
+}
+
+function pintarAvance(li, f) {
+  li.querySelector(".q-txt").textContent = ETIQUETA[f.estado] || f.texto;
+  li.querySelector(".q-bar div").style.width = `${Math.round(f.valor * 100)}%`;
+}
+
+$("queueClear").onclick = () => invoke("limpiar_cola");
+$("queueCancel").onclick = () => {
+  for (const f of activas()) invoke("cancelar_descarga", { id: f.id });
+};
+
+listen("cola", ({ payload }) => pintarCola(payload));
+
+// El progreso llega muchas veces por segundo: se actualiza solo esa fila en vez
+// de repintar la lista entera.
+listen("cola-progreso", ({ payload }) => {
+  const f = cola.filas.find((x) => x.id === payload.id);
+  if (!f || f.estado !== "bajando") return;
+  f.valor = payload.valor;
+  f.texto = payload.texto;
+  const li = $("queue").querySelector(`li[data-id="${payload.id}"]`);
+  if (li) pintarAvance(li, f);
+  pintarPie();
 });

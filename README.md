@@ -9,6 +9,9 @@ YouTube**. Para Windows y macOS, sin instalación: descomprimes y haces doble cl
 - **Descargar** — pega un enlace de un vídeo, una playlist o un canal. Solo el audio, o el
   vídeo con la resolución que quieras. Las playlists se guardan en su propia carpeta.
   Además de YouTube funcionan los cientos de webs que soporta yt-dlp.
+- **Cola de descargas** — pega varios enlaces de golpe o ve añadiendo mientras bajan.
+  Eliges cuántas van a la vez (de 1 a 4) y el resto espera su turno. Cada una se puede
+  cancelar o reintentar por separado, y convertir sigue funcionando mientras tanto.
 
 ## Descargas
 

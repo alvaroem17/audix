@@ -60,9 +60,9 @@
 
   <section id="tab-download" class="hidden">
     <div class="fields vert">
-      <label class="grow">Enlace
-        <input id="url" type="text" spellcheck="false"
-               placeholder="https://www.youtube.com/playlist?list=…" />
+      <label class="grow">Enlaces
+        <textarea id="url" rows="2" spellcheck="false"
+                  placeholder="https://www.youtube.com/playlist?list=…&#10;Puedes pegar varios, uno por línea"></textarea>
       </label>
       <p class="hint">Vale un vídeo, una playlist o un canal de YouTube. yt-dlp soporta además
         cientos de webs (Vimeo, SoundCloud, Twitch, Bandcamp…).</p>
@@ -76,12 +76,22 @@
       <label class="audio-only">Formato <select id="dFormat"></select></label>
       <label class="audio-only">Calidad <select id="dBitrate"></select></label>
       <label class="video-only hidden">Resolución <select id="dHeight"></select></label>
+      <label title="Cuántas descargas bajan a la vez; el resto espera su turno">A la vez <select id="dParallel"></select></label>
     </div>
 
     <div class="fields">
       <label class="grow">Destino
         <span class="path"><button id="dOut" class="pathbtn"></button></span>
       </label>
+    </div>
+
+    <div id="queueBox" class="hidden">
+      <div class="queue-head">
+        <span id="queueSummary"></span>
+        <button id="queueClear" class="link">Quitar terminadas</button>
+        <button id="queueCancel" class="link">Cancelar todas</button>
+      </div>
+      <ul id="queue" class="list queue"></ul>
     </div>
   </section>
 </main>
