@@ -364,6 +364,21 @@ getCurrentWebview().onDragDropEvent(({ payload }) => {
   }
 });
 
+// Si el arrastre se suelta antes de que Tauri lo recoja, el navegador interno
+// intentaría abrir el enlace como una web. Lo cogemos aquí; y si aun así llega a
+// intentar navegar, Rust lo bloquea y nos lo manda con «enlace-soltado».
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => {
+  e.preventDefault();
+  const dt = e.dataTransfer;
+  const texto = (dt && (dt.getData("text/uri-list") || dt.getData("text/plain"))) || "";
+  const urls = texto
+    .split(/\s+/)
+    .filter((u) => esEnlace(u));
+  if (urls.length) soltarEnlaces(urls);
+});
+listen("enlace-soltado", ({ payload }) => soltarEnlaces([payload]));
+
 // ------------------------------------------------------------------ acciones
 
 $("go").onclick = async () => {

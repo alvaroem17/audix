@@ -949,8 +949,38 @@ fn cancel(state: State<Jobs>) {
     }
 }
 
+// --------------------------------------------------------- navegación
+
+/// La ventana solo muestra la propia app (tauri://localhost en Linux y macOS,
+/// http://tauri.localhost en Windows). Nada de cargar webs de fuera.
+fn navegacion_permitida(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" => true,
+        "http" | "https" => url.host_str() == Some("tauri.localhost"),
+        _ => false,
+    }
+}
+
+/// Bloquea cualquier navegación fuera de la app. Si era un enlace web (lo
+/// normal: uno soltado en la ventana que el webview intentó abrir), se manda
+/// al campo de descargas en vez de abrirlo.
+fn guardia_de_navegacion() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("navegacion")
+        .on_navigation(|webview, url| {
+            if navegacion_permitida(url) {
+                return true;
+            }
+            if matches!(url.scheme(), "http" | "https") {
+                let _ = webview.emit("enlace-soltado", url.as_str());
+            }
+            false
+        })
+        .build()
+}
+
 fn main() {
     tauri::Builder::default()
+        .plugin(guardia_de_navegacion())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(Jobs::default())
@@ -991,6 +1021,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solo_se_navega_dentro_de_la_app() {
+        let ok = |u: &str| navegacion_permitida(&u.parse().unwrap());
+        assert!(ok("tauri://localhost/index.html"));
+        assert!(ok("http://tauri.localhost/"));
+        assert!(!ok("https://www.youtube.com/watch?v=abc"));
+        assert!(!ok("http://tauri.localhost.evil.com/"));
+        assert!(!ok("file:///etc/passwd"));
+        assert!(!ok("javascript:alert(1)"));
+    }
 
     #[test]
     fn formatos_conocidos() {
