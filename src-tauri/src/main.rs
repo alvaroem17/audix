@@ -347,6 +347,14 @@ fn ytdlp_argv(
         ffmpeg.into(),
         "-P".into(),
         dir.to_string_lossy().into_owned(),
+        // yt-dlp convierte y mete la carátula en una carpeta temporal y solo deja
+        // el archivo en el destino cuando está terminado. Si no, el gestor de
+        // archivos ve el mp3 a medias, sin carátula, y apunta que no tiene miniatura.
+        "-P".into(),
+        format!(
+            "temp:{}",
+            std::env::temp_dir().join("audix").to_string_lossy()
+        ),
         "-o".into(),
         OUT_TEMPLATE.into(),
     ];
@@ -1131,6 +1139,10 @@ mod tests {
         assert!(
             a.contains(&"--no-playlist".to_string()),
             "un vídeo con &list= no baja la playlist entera"
+        );
+        assert!(
+            a.iter().any(|x| x.starts_with("temp:")),
+            "el destino solo recibe archivos terminados"
         );
         assert!(a.windows(2).any(|w| w == ["--convert-thumbnails", "jpg"]));
 
