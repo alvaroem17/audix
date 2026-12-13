@@ -338,6 +338,10 @@ fn ytdlp_argv(
         ytdlp.into(),
         "--newline".into(),
         "--ignore-errors".into(),
+        // Un enlace de vídeo abierto desde una playlist o un mix lleva «&list=…»:
+        // se baja solo ese vídeo. Los enlaces de playlist (playlist?list=…) siguen
+        // bajando la playlist entera.
+        "--no-playlist".into(),
         "--embed-metadata".into(),
         "--ffmpeg-location".into(),
         ffmpeg.into(),
@@ -357,6 +361,14 @@ fn ytdlp_argv(
             "--audio-quality".into(),
             bitrate.into(),
         ]);
+        // La miniatura del vídeo como carátula. WAV no admite carátula.
+        if format != "wav" {
+            argv.extend([
+                "--embed-thumbnail".into(),
+                "--convert-thumbnails".into(),
+                "jpg".into(),
+            ]);
+        }
     } else {
         let sel = if height == "mejor" {
             "bv*+ba/b".to_string()
@@ -1112,6 +1124,31 @@ mod tests {
         assert!(a.windows(2).any(|w| w == ["--audio-format", "mp3"]));
         assert!(a.windows(2).any(|w| w == ["--audio-quality", "320k"]));
         assert_eq!(a.last().unwrap(), "https://x/y");
+        assert!(
+            a.contains(&"--embed-thumbnail".to_string()),
+            "lleva carátula"
+        );
+        assert!(
+            a.contains(&"--no-playlist".to_string()),
+            "un vídeo con &list= no baja la playlist entera"
+        );
+        assert!(a.windows(2).any(|w| w == ["--convert-thumbnails", "jpg"]));
+
+        let wav = ytdlp_argv(
+            "yt-dlp",
+            "ffmpeg",
+            None,
+            "https://x/y",
+            dir,
+            true,
+            "wav",
+            "320k",
+            "1080",
+        );
+        assert!(
+            !wav.contains(&"--embed-thumbnail".to_string()),
+            "wav no admite carátula"
+        );
 
         let v = ytdlp_argv(
             "yt-dlp",
