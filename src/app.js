@@ -364,6 +364,33 @@ getCurrentWebview().onDragDropEvent(({ payload }) => {
   }
 });
 
+// Si el arrastre se suelta antes de que Tauri lo recoja, el navegador interno
+// intentaría abrir el enlace como una web. Lo cogemos aquí; y si aun así llega a
+// intentar navegar, Rust lo bloquea y nos lo manda con «enlace-soltado».
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("drop", (e) => {
+  e.preventDefault();
+  const dt = e.dataTransfer;
+  const texto = (dt && (dt.getData("text/uri-list") || dt.getData("text/plain"))) || "";
+  const urls = texto
+    .split(/\s+/)
+    .filter((u) => esEnlace(u));
+  if (urls.length) soltarEnlaces(urls);
+});
+listen("enlace-soltado", ({ payload }) => soltarEnlaces([payload]));
+
+// Sin menú contextual del navegador (recargar, inspeccionar…) salvo en los
+// campos de texto, donde hace falta para pegar. Y sin atajos de recargar.
+document.addEventListener("contextmenu", (e) => {
+  if (!e.target.closest("textarea, input")) e.preventDefault();
+});
+document.addEventListener("keydown", (e) => {
+  const k = e.key.toLowerCase();
+  const recargar = k === "f5" || ((e.ctrlKey || e.metaKey) && k === "r");
+  const inspeccionar = k === "f12" || ((e.ctrlKey || e.metaKey) && e.shiftKey && ["i", "j", "c"].includes(k));
+  if (recargar || inspeccionar) e.preventDefault();
+});
+
 // ------------------------------------------------------------------ acciones
 
 $("go").onclick = async () => {
