@@ -333,11 +333,35 @@ $("dKind").onchange = () => {
 
 // --------------------------------------------------------- arrastrar y soltar
 
+// Un enlace arrastrado desde el navegador llega como una «ruta» https://…
+const esEnlace = (p) => /^https?:\/\//i.test(p);
+
+function irA(nombre) {
+  document.querySelector(`.tabs button[data-tab="${nombre}"]`).click();
+}
+
+function soltarEnlaces(urls) {
+  const campo = $("url");
+  const ya = campo.value.split(/\s+/).filter(Boolean);
+  const nuevos = urls.filter((u) => !ya.includes(u));
+  campo.value = [...ya, ...nuevos].join("\n");
+  irA("download");
+  campo.focus();
+}
+
 getCurrentWebview().onDragDropEvent(({ payload }) => {
-  const drop = $("drop");
-  if (payload.type === "over") drop.classList.add("over");
-  else drop.classList.remove("over");
-  if (payload.type === "drop") add(payload.paths);
+  const zona = tab === "download" ? $("url") : $("drop");
+  const over = payload.type === "over" || payload.type === "enter";
+  $("drop").classList.toggle("over", over && zona === $("drop"));
+  $("url").classList.toggle("over", over && zona === $("url"));
+  if (payload.type !== "drop") return;
+  const urls = payload.paths.filter(esEnlace);
+  const archivos = payload.paths.filter((p) => !esEnlace(p));
+  if (urls.length) soltarEnlaces(urls);
+  if (archivos.length) {
+    if (!urls.length) irA("convert");
+    add(archivos);
+  }
 });
 
 // ------------------------------------------------------------------ acciones

@@ -114,6 +114,8 @@ section {
   transition: border-color .15s, background .15s;
 }
 
+textarea.over { outline: 2px dashed var(--accent); outline-offset: -1px; background: var(--soft); }
+
 .drop.over {
   border-color: var(--accent);
   background: var(--soft);
