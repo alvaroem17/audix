@@ -15,13 +15,16 @@
 <section id="setup" class="hidden">
   <div class="card">
     <h2 id="setupTitle">Falta preparar las herramientas</h2>
-    <p>Audix no hace el trabajo pesado por su cuenta: se apoya en dos programas
+    <p>Audix no hace el trabajo pesado por su cuenta: se apoya en programas
        libres y muy probados que hay que descargar una sola vez.</p>
     <ul class="tools-list">
       <li><b>ffmpeg</b> — extrae y convierte el audio. Unos 80 MB.
         <span class="src">github.com/eugeneware/ffmpeg-static</span></li>
       <li><b>yt-dlp</b> — descarga de YouTube y de otros cientos de webs. Unos 40 MB.
         <span class="src">github.com/yt-dlp/yt-dlp</span></li>
+      <li><b>deno</b> — lo usa yt-dlp para entender YouTube. Sin él también descarga,
+        pero con menos formatos y más bloqueos. Unos 40 MB (unos 100 ya instalado).
+        <span class="src">github.com/denoland/deno</span></li>
     </ul>
     <p class="hint" id="setupWhere"></p>
     <button id="setupGo" class="go">Descargar herramientas</button>

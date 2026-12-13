@@ -19,8 +19,8 @@ En la pestaña [Releases](../../releases) hay un archivo por sistema:
 | `…-windows-x64-instalador.exe` | Instalador para Windows 10 y 11. |
 | `…-macos-universal.dmg` | DMG para macOS, Intel y Apple Silicon. |
 
-La primera vez que la abras te pedirá descargar las dos herramientas en las que se apoya
-(unos 120 MB, una sola vez). No van dentro del instalador a propósito: ver más abajo.
+La primera vez que la abras te pedirá descargar las herramientas en las que se apoya
+(unos 160 MB, una sola vez). No van dentro del instalador a propósito: ver más abajo.
 
 La app no está firmada, así que la primera vez el sistema avisa:
 
@@ -34,14 +34,22 @@ un certificado de firma para Windows.
 
 ## Cómo funciona por dentro
 
-El trabajo pesado lo hacen dos programas probados, que Audix llama por debajo:
+El trabajo pesado lo hacen programas probados, que Audix llama por debajo:
 
 - [**ffmpeg**](https://ffmpeg.org) extrae y recodifica el audio.
 - [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) descarga de YouTube y compañía.
+- [**deno**](https://deno.com), un runtime de JavaScript que yt-dlp usa para resolver los
+  retos con los que YouTube protege sus vídeos ([EJS](https://github.com/yt-dlp/yt-dlp/wiki/EJS)).
+  Es opcional: sin él yt-dlp descarga igual, pero avisa de que faltan formatos y los `403`
+  son más probables. Por eso Audix lo baja junto a los otros dos y se lo pasa a yt-dlp con
+  `--js-runtimes`, pero si falla no bloquea nada: la cabecera ofrece **Instalar deno** y
+  **Actualizar** también lo trae si falta. Un deno del sistema anterior a la 2.3 no cuenta,
+  porque yt-dlp lo rechaza.
 
 Audix no los empaqueta: los descarga de sus repositorios oficiales la primera vez que la
 abres, y los guarda en su carpeta de datos. Si ya los tienes instalados en el sistema,
-usa esos y no descarga nada.
+usa esos y no descarga nada. Los scripts de EJS no hacen falta aparte: vienen dentro de los
+ejecutables oficiales de yt-dlp.
 
 **Por qué no van dentro del instalador.** Empaquetarlos daría una app más cómoda el primer
 día y rota a los pocos meses: la copia de yt-dlp quedaría congelada en la fecha de
@@ -69,7 +77,7 @@ nada que instalar.
 
 ```
 src/                interfaz (index.html, styles.css, app.js)
-src-tauri/src/      main.rs (comandos y ejecución) y tools.rs (ffmpeg y yt-dlp)
+src-tauri/src/      main.rs (comandos y ejecución) y tools.rs (ffmpeg, yt-dlp y deno)
 scripts/            comprobación de las descargas y versionado
 .github/workflows/  tests y compilación de las releases
 ```
@@ -94,7 +102,7 @@ git tag v0.1.0 && git push origin v0.1.0
 ```
 
 GitHub Actions compila en runners de Windows y macOS y crea la release. Antes de compilar
-comprueba que las descargas de ffmpeg y yt-dlp siguen vivas y que esa build de ffmpeg trae
+comprueba que las descargas de ffmpeg, yt-dlp y deno siguen vivas y que esa build de ffmpeg trae
 los seis códecs, para no publicar una versión que no funcione en una máquina limpia. La
 versión de la etiqueta se escribe sola en `tauri.conf.json` y `Cargo.toml`.
 

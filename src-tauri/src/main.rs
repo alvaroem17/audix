@@ -74,6 +74,7 @@ struct Tool {
 struct ToolStatus {
     ffmpeg: Tool,
     ytdlp: Tool,
+    deno: Tool,
     dir: String,
 }
 
@@ -231,10 +232,14 @@ fn ffmpeg_argv(
 
 /// Comando de yt-dlp. Los vídeos que pertenecen a una playlist van a una
 /// subcarpeta con el nombre de ésta; los sueltos, directos al destino.
+///
+/// Con `deno`, yt-dlp lo usa para los retos de JavaScript de YouTube; sin él
+/// avisa de que faltan formatos y los 403 son más probables.
 #[allow(clippy::too_many_arguments)]
 fn ytdlp_argv(
     ytdlp: &str,
     ffmpeg: &str,
+    deno: Option<&str>,
     url: &str,
     dir: &Path,
     audio: bool,
@@ -254,6 +259,9 @@ fn ytdlp_argv(
         "-o".into(),
         OUT_TEMPLATE.into(),
     ];
+    if let Some(deno) = deno {
+        argv.extend(["--js-runtimes".into(), format!("deno:{deno}")]);
+    }
     if audio {
         argv.extend([
             "-x".into(),
@@ -426,7 +434,12 @@ fn scan(paths: Vec<String>) -> Vec<Entry> {
 }
 
 fn tool_info(app: &AppHandle, name: &str) -> Tool {
-    match tools::find(app, name) {
+    let found = if name == "deno" {
+        tools::find_deno(app)
+    } else {
+        tools::find(app, name)
+    };
+    match found {
         Some(p) => Tool {
             found: true,
             version: tools::version(&p).unwrap_or_default(),
@@ -445,6 +458,7 @@ fn tool_status(app: AppHandle) -> ToolStatus {
     ToolStatus {
         ffmpeg: tool_info(&app, "ffmpeg"),
         ytdlp: tool_info(&app, "yt-dlp"),
+        deno: tool_info(&app, "deno"),
         dir: tools::bin_dir(&app).to_string_lossy().into_owned(),
     }
 }
@@ -572,6 +586,9 @@ fn download(
         .to_string_lossy()
         .into_owned();
 
+    // Opcional: sin deno la descarga funciona, aunque con menos formatos.
+    let deno = tools::find_deno(&app).map(|p| p.to_string_lossy().into_owned());
+
     let dir = PathBuf::from(&outdir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("no se pudo crear {outdir}: {e}"))?;
 
@@ -579,7 +596,15 @@ fn download(
         codec_of(&format).ok_or("Formato desconocido")?;
     }
     let argv = ytdlp_argv(
-        &ytdlp, &ffmpeg, &url, &dir, audio, &format, &bitrate, &height,
+        &ytdlp,
+        &ffmpeg,
+        deno.as_deref(),
+        &url,
+        &dir,
+        audio,
+        &format,
+        &bitrate,
+        &height,
     );
     run_jobs(
         app,
@@ -693,6 +718,7 @@ mod tests {
         let a = ytdlp_argv(
             "yt-dlp",
             "ffmpeg",
+            None,
             "https://x/y",
             dir,
             true,
@@ -708,6 +734,7 @@ mod tests {
         let v = ytdlp_argv(
             "yt-dlp",
             "ffmpeg",
+            None,
             "https://x/y",
             dir,
             false,
@@ -722,6 +749,7 @@ mod tests {
         let best = ytdlp_argv(
             "yt-dlp",
             "ffmpeg",
+            None,
             "https://x/y",
             dir,
             false,
@@ -733,6 +761,32 @@ mod tests {
             best[best.iter().position(|x| x == "-f").unwrap() + 1],
             "bv*+ba/b"
         );
+        assert!(
+            !best.contains(&"--js-runtimes".to_string()),
+            "sin deno no se le pasa runtime"
+        );
+    }
+
+    /// Con deno, yt-dlp tiene que recibir su ruta exacta: si se le deja buscarlo
+    /// por su cuenta no ve el de la carpeta de la app (salvo en Windows) y vuelve
+    /// el aviso de «No supported JavaScript runtime».
+    #[test]
+    fn comando_de_ytdlp_con_deno() {
+        let a = ytdlp_argv(
+            "yt-dlp",
+            "ffmpeg",
+            Some("/datos/bin/deno"),
+            "https://x/y",
+            Path::new("/out"),
+            true,
+            "mp3",
+            "320k",
+            "mejor",
+        );
+        assert!(a
+            .windows(2)
+            .any(|w| w == ["--js-runtimes", "deno:/datos/bin/deno"]));
+        assert_eq!(a.last().unwrap(), "https://x/y");
     }
 
     /// Prueba de verdad: genera un vídeo con ffmpeg y lo convierte a mp3 con el
