@@ -77,6 +77,7 @@ async function refreshTools() {
 }
 
 function showTools(t) {
+  ultimasHerramientas = t;
   const missing = [!t.ffmpeg.found && "ffmpeg", !t.ytdlp.found && "yt-dlp"].filter(Boolean);
 
   // Sin herramientas no funciona nada, así que la pantalla de preparación
@@ -87,16 +88,71 @@ function showTools(t) {
   if (missing.length) return;
 
   // La versión de yt-dlp siempre a la vista: es el dato que explica casi todos
-  // los fallos de descarga, y el botón de actualizar tiene que estar a mano.
+  // los fallos de descarga. Al lado, si está al día o si hay una más nueva.
   box.textContent = `yt-dlp ${t.ytdlp.version || "?"} `;
   box.title =
     `${t.ytdlp.path}\nffmpeg ${t.ffmpeg.version} — ${t.ffmpeg.path}` +
     (t.deno.found ? `\ndeno ${t.deno.version} — ${t.deno.path}` : "\nsin deno");
-  addAction(box, "Actualizar", "update_ytdlp");
+  pintarNovedad(box);
   // deno no bloquea (yt-dlp descarga sin él), pero sin él YouTube da menos
   // formatos y más 403: se ofrece al lado, sin sacar la pantalla de preparación.
   if (!t.deno.found) addAction(box, "Instalar deno", "install_tools");
   avisarSiEsViejo(t.ytdlp.version);
+  // Se pregunta a GitHub al arrancar y tras actualizar, no cada vez que se
+  // refresca la cabecera (pasa al acabar cada trabajo).
+  if (novedad.estado === "pendiente") comprobarNovedad();
+}
+
+// ------------------------------------------------------------ actualizaciones
+
+// pendiente → buscando → nueva | al-dia | error
+let novedad = { estado: "pendiente" };
+
+async function comprobarNovedad() {
+  novedad = { estado: "buscando" };
+  pintarCabecera();
+  try {
+    const r = await invoke("check_ytdlp");
+    novedad = { estado: r.hay_nueva ? "nueva" : "al-dia", ...r, hora: new Date() };
+  } catch (e) {
+    novedad = { estado: "error", error: String(e) };
+  }
+  pintarCabecera();
+}
+
+let ultimasHerramientas = null;
+const pintarCabecera = () => ultimasHerramientas && showTools(ultimasHerramientas);
+
+function pintarNovedad(box) {
+  const b = document.createElement("button");
+  b.className = "link";
+  switch (novedad.estado) {
+    case "nueva":
+      b.textContent = `Actualizar a ${novedad.ultima}`;
+      b.classList.add("update");
+      b.onclick = () => {
+        // Al terminar llega el evento «tools» y se vuelve a comprobar.
+        novedad = { estado: "pendiente" };
+        run("update_ytdlp");
+      };
+      break;
+    case "al-dia":
+      b.textContent = "al día";
+      b.classList.add("quiet");
+      b.title = `Es la última versión (comprobado a las ${novedad.hora.toLocaleTimeString().slice(0, 5)}). Pulsa para volver a mirar.`;
+      b.onclick = comprobarNovedad;
+      break;
+    case "error":
+      b.textContent = "Buscar actualizaciones";
+      b.title = `No se pudo comprobar: ${novedad.error}`;
+      b.onclick = comprobarNovedad;
+      break;
+    default:
+      b.textContent = "buscando actualizaciones…";
+      b.classList.add("quiet");
+      b.disabled = true;
+  }
+  box.appendChild(b);
 }
 
 function setupMode(missing, dir) {
@@ -125,14 +181,15 @@ function edadEnDias(version) {
 
 function avisarSiEsViejo(version) {
   const dias = edadEnDias(version);
-  const viejo = dias !== null && dias >= DIAS_AVISO;
+  // Si GitHub confirma que es la última, por vieja que sea no hay nada que hacer.
+  const viejo = dias !== null && dias >= DIAS_AVISO && novedad.estado !== "al-dia";
   $("hint").classList.toggle("warn", viejo);
   $("hint").classList.toggle("hidden", !viejo);
   if (viejo) {
     const meses = Math.floor(dias / 30);
     $("hint").textContent =
       `Tu yt-dlp tiene ${meses >= 2 ? meses + " meses" : dias + " días"}. ` +
-      "YouTube suele bloquear las versiones antiguas: conviene pulsar «Actualizar» arriba.";
+      "YouTube suele bloquear las versiones antiguas: conviene actualizarlo desde arriba.";
   }
 }
 
@@ -159,7 +216,7 @@ listen("tools", (e) => showTools(e.payload));
 // («403 Forbidden») no dice nada por sí solo. Se traduce a algo accionable.
 const PISTAS = [
   [/403|Forbidden|unable to download video data|nsig extraction failed|Sign in to confirm/i,
-   "YouTube ha rechazado la descarga (403). A menudo es puntual: pulsa ↻ para reintentar. Si se repite, pulsa «Actualizar» arriba: YouTube bloquea las versiones antiguas de yt-dlp."],
+   "YouTube ha rechazado la descarga (403). A menudo es puntual: pulsa ↻ para reintentar. Si se repite, mira arriba si hay una versión nueva de yt-dlp: YouTube bloquea las antiguas."],
   [/is not a valid URL|Unsupported URL/i,
    "Ese enlace no lo reconoce yt-dlp. Comprueba que sea la dirección completa del vídeo o de la playlist."],
   [/Private video|members-only|This video is unavailable/i,

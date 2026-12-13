@@ -311,6 +311,9 @@ pre {
 }
 
 .badge button.link { margin-left: 2px; }
+.badge button.link.quiet { color: var(--muted); text-decoration: none; }
+.badge button.link.quiet:disabled { opacity: 1; }
+.badge button.link.update { font-weight: 650; }
 
 .queue-head {
   display: flex;

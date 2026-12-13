@@ -46,7 +46,7 @@ El trabajo pesado lo hacen programas probados, que Audix llama por debajo:
   Es opcional: sin él yt-dlp descarga igual, pero avisa de que faltan formatos y los `403`
   son más probables. Por eso Audix lo baja junto a los otros dos y se lo pasa a yt-dlp con
   `--js-runtimes`, pero si falla no bloquea nada: la cabecera ofrece **Instalar deno** y
-  **Actualizar** también lo trae si falta. Un deno del sistema anterior a la 2.3 no cuenta,
+  **Actualizar a …** también lo trae si falta. Un deno del sistema anterior a la 2.3 no cuenta,
   porque yt-dlp lo rechaza.
 
 Audix no los empaqueta: los descarga de sus repositorios oficiales la primera vez que la
@@ -65,9 +65,12 @@ Mantener yt-dlp al día importa de verdad: YouTube cambia su extracción cada po
 y las versiones antiguas empiezan a devolver `HTTP Error 403: Forbidden`. Audix lo trata
 como parte del producto, no como un detalle:
 
-- La cabecera enseña siempre la versión instalada, con un botón **Actualizar** al lado que
-  baja la última (tiene prioridad sobre la que haya en el sistema).
-- Si la versión pasa de unos dos meses y medio, avisa antes de que falle nada.
+- La cabecera enseña siempre la versión instalada. Al abrir la app pregunta a GitHub
+  cuál es la última: si hay una más nueva aparece **Actualizar a …**, que la baja (y tiene
+  prioridad sobre la que haya en el sistema); si no, pone «al día». Sin conexión ofrece
+  **Buscar actualizaciones** para volver a intentarlo.
+- Si la versión pasa de unos dos meses y medio y no se ha podido confirmar que sea la
+  última, avisa antes de que falle nada.
 - Si una descarga falla con un `403` u otro error conocido, lo traduce a qué hacer en vez
   de dejar el mensaje en crudo.
 

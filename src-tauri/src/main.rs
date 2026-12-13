@@ -693,6 +693,32 @@ fn tool_status(app: AppHandle) -> ToolStatus {
     }
 }
 
+#[derive(Serialize)]
+struct Novedad {
+    instalada: String,
+    ultima: String,
+    hay_nueva: bool,
+}
+
+/// Compara el yt-dlp instalado con el último publicado. Va por GitHub, así que
+/// corre fuera del hilo de la ventana para no congelarla si la red va lenta.
+#[tauri::command]
+async fn check_ytdlp(app: AppHandle) -> Result<Novedad, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let instalada = tools::find(&app, "yt-dlp")
+            .and_then(|p| tools::version(&p))
+            .unwrap_or_default();
+        let ultima = tools::latest_ytdlp()?;
+        Ok(Novedad {
+            hay_nueva: tools::hay_nueva(&instalada, &ultima),
+            instalada,
+            ultima,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Fuerza la descarga de la última versión de yt-dlp. Es la respuesta a los
 /// errores 403 de YouTube, que casi siempre significan «yt-dlp desactualizado».
 #[tauri::command]
@@ -914,6 +940,7 @@ fn main() {
             tool_status,
             install_tools,
             update_ytdlp,
+            check_ytdlp,
             default_out,
             convert,
             encolar,

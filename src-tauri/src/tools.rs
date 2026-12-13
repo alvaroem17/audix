@@ -193,6 +193,46 @@ pub fn update_ytdlp(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Última versión publicada de yt-dlp según GitHub. Se pregunta una vez al
+/// abrir la app y cuando el usuario lo pide: la API deja 60 consultas por hora.
+pub fn latest_ytdlp() -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(10)))
+        .build()
+        .into();
+    let body = agent
+        .get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
+        .header("User-Agent", "Audix")
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("no se pudo consultar GitHub: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    tag_de(&body)
+}
+
+fn tag_de(json: &str) -> Result<String, String> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    v["tag_name"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "GitHub no dijo qué versión es la última".into())
+}
+
+/// Si `ultima` es más nueva que `instalada`. Las versiones de yt-dlp son fechas
+/// («2026.12.01»); las nightly añaden un número más («2026.12.01.123456») y
+/// cuentan como posteriores a la estable de ese día.
+pub fn hay_nueva(instalada: &str, ultima: &str) -> bool {
+    let partes = |v: &str| -> Vec<u64> {
+        v.split('.')
+            .map(|x| x.trim().parse().unwrap_or(0))
+            .collect()
+    };
+    partes(ultima) > partes(instalada)
+}
+
 /// Descarga deno. Un fallo aquí no es fatal: yt-dlp funciona sin él, sólo que
 /// peor, así que se avisa en el detalle y se sigue.
 fn install_deno(app: &AppHandle, dir: &Path) {
@@ -384,6 +424,32 @@ mod tests {
 
     /// yt-dlp descarta los deno anteriores a 2.3 y vuelve a dar el aviso, así
     /// que uno viejo en el PATH no cuenta y se baja el oficial.
+    #[test]
+    fn compara_versiones_de_ytdlp() {
+        assert!(hay_nueva("2026.11.01", "2026.12.10"));
+        assert!(hay_nueva("2025.12.31", "2026.01.01"));
+        assert!(!hay_nueva("2026.12.10", "2026.12.10"));
+        assert!(
+            !hay_nueva("2026.12.10.123456", "2026.12.10"),
+            "nightly del mismo día"
+        );
+        assert!(!hay_nueva("2027.01.02", "2026.12.10"));
+        assert!(
+            hay_nueva("", "2026.12.10"),
+            "sin versión conocida, se ofrece"
+        );
+    }
+
+    #[test]
+    fn lee_la_ultima_version_de_la_respuesta_de_github() {
+        assert_eq!(
+            tag_de(r#"{"tag_name":"2026.12.10","name":"yt-dlp 2026.12.10"}"#).unwrap(),
+            "2026.12.10"
+        );
+        assert!(tag_de(r#"{"message":"API rate limit exceeded"}"#).is_err());
+        assert!(tag_de("<html>").is_err());
+    }
+
     #[test]
     fn version_minima_de_deno() {
         for ok in ["2.3.0", "2.9.9", "v2.10.1", "3.0.0"] {
