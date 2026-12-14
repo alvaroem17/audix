@@ -359,22 +359,37 @@ function sePuedeBajar(url) {
   }
 }
 
+function avisoEnlace(rechazados) {
+  const webs = [...new Set(rechazados.map((u) => {
+    try {
+      return new URL(u).hostname.replace(/^www\./, "");
+    } catch {
+      return u;
+    }
+  }))];
+  $("dropAlertTitle").textContent =
+    webs.length === 1
+      ? `No se puede arrastrar un enlace de ${webs[0]}`
+      : `No se pueden arrastrar enlaces de ${webs.join(", ")}`;
+  const alerta = $("dropAlert");
+  alerta.classList.add("hidden");
+  void alerta.offsetWidth; // para que la animación se repita en cada aviso
+  alerta.classList.remove("hidden");
+}
+
+$("dropAlertClose").onclick = () => $("dropAlert").classList.add("hidden");
+
 function soltarEnlaces(todos) {
   const urls = todos.filter(sePuedeBajar);
-  if (urls.length < todos.length) {
-    $("hint").textContent =
-      "Solo se pueden arrastrar enlaces de YouTube, Twitch, Vimeo, SoundCloud, Bandcamp " +
-      "y otras webs de vídeo y música conocidas. Para otras webs, pega el enlace.";
-    $("hint").classList.remove("hidden");
-    $("hint").classList.add("warn");
-  }
+  const rechazados = todos.filter((u) => !sePuedeBajar(u));
+  irA("download");
+  if (rechazados.length) avisoEnlace(rechazados);
+  else $("dropAlert").classList.add("hidden");
   if (!urls.length) return;
-  if (urls.length === todos.length) $("hint").classList.add("hidden");
   const campo = $("url");
   const ya = campo.value.split(/\s+/).filter(Boolean);
   const nuevos = urls.filter((u) => !ya.includes(u));
   campo.value = [...ya, ...nuevos].join("\n");
-  irA("download");
   campo.focus();
 }
 
