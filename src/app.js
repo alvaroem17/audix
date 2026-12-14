@@ -340,7 +340,36 @@ function irA(nombre) {
   document.querySelector(`.tabs button[data-tab="${nombre}"]`).click();
 }
 
-function soltarEnlaces(urls) {
+// Al arrastrar solo se aceptan enlaces de webs conocidas de vídeo y música
+// (y sus subdominios). Pegar a mano sigue admitiendo cualquier web de yt-dlp.
+const SITIOS = [
+  "youtube.com", "youtu.be", "youtube-nocookie.com",
+  "twitch.tv", "vimeo.com", "dailymotion.com",
+  "soundcloud.com", "bandcamp.com", "mixcloud.com",
+  "tiktok.com", "instagram.com", "facebook.com", "fb.watch",
+  "x.com", "twitter.com",
+];
+
+function sePuedeBajar(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return SITIOS.some((s) => host === s || host.endsWith("." + s));
+  } catch {
+    return false;
+  }
+}
+
+function soltarEnlaces(todos) {
+  const urls = todos.filter(sePuedeBajar);
+  if (urls.length < todos.length) {
+    $("hint").textContent =
+      "Solo se pueden arrastrar enlaces de YouTube, Twitch, Vimeo, SoundCloud, Bandcamp " +
+      "y otras webs de vídeo y música conocidas. Para otras webs, pega el enlace.";
+    $("hint").classList.remove("hidden");
+    $("hint").classList.add("warn");
+  }
+  if (!urls.length) return;
+  if (urls.length === todos.length) $("hint").classList.add("hidden");
   const campo = $("url");
   const ya = campo.value.split(/\s+/).filter(Boolean);
   const nuevos = urls.filter((u) => !ya.includes(u));

@@ -7,7 +7,8 @@ YouTube**. Para Windows y macOS, sin instalación: descomprimes y haces doble cl
   subcarpetas) y saca el audio en mp3, m4a, opus, ogg, flac o wav. El resultado va junto
   al vídeo original o a la carpeta que elijas.
 - **Descargar** — pega o arrastra desde el navegador un enlace de un vídeo, una playlist o
-  un canal. Solo el audio, o el vídeo con la resolución que quieras. El audio lleva la
+  un canal. Arrastrando solo se aceptan webs conocidas de vídeo y música (YouTube, Twitch,
+  Vimeo, SoundCloud, Bandcamp…); pegando, cualquiera de las que soporta yt-dlp. Solo el audio, o el vídeo con la resolución que quieras. El audio lleva la
   miniatura del vídeo como carátula (salvo en wav). Las playlists se guardan en su propia carpeta.
   Además de YouTube funcionan los cientos de webs que soporta yt-dlp.
 - **Cola de descargas** — pega varios enlaces de golpe o ve añadiendo mientras bajan.
