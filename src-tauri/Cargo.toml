@@ -24,3 +24,9 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# wry con el arreglo para arrastrar enlaces del navegador en Windows y macOS
+# (en Linux ya funcionaba). Propuesto a tauri-apps/wry: cuando salga en una
+# versión publicada, se quita este parche.
+[patch.crates-io]
+wry = { git = "https://github.com/alvaroem17/wry", rev = "974e095a718ca2b38af58b14df1fb9a3bd209606" }

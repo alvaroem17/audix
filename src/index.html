@@ -67,6 +67,16 @@
         <textarea id="url" rows="2" spellcheck="false"
                   placeholder="https://www.youtube.com/playlist?list=…&#10;Pega o arrastra aquí enlaces del navegador, uno por línea"></textarea>
       </label>
+      <div id="dropAlert" class="alert hidden" role="alert">
+        <span class="alert-icon" aria-hidden="true">!</span>
+        <div class="alert-body">
+          <strong id="dropAlertTitle">Ese enlace no se puede arrastrar</strong>
+          <p>Arrastrando solo se aceptan webs de vídeo y música conocidas: YouTube, Twitch,
+            Vimeo, SoundCloud, Bandcamp, TikTok… Si quieres bajarlo igualmente, pega el
+            enlace en el campo de arriba.</p>
+        </div>
+        <button id="dropAlertClose" class="alert-close" title="Cerrar" aria-label="Cerrar aviso">✕</button>
+      </div>
       <p class="hint">Vale un vídeo, una playlist o un canal de YouTube. yt-dlp soporta además
         cientos de webs (Vimeo, SoundCloud, Twitch, Bandcamp…).</p>
     </div>
