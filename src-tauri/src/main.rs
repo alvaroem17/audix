@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod queue;
+mod spotify;
 mod tools;
 
 use std::collections::{HashMap, VecDeque};
@@ -66,6 +67,8 @@ struct Peticion {
     format: String,
     bitrate: String,
     height: String,
+    /// Si viene de un enlace de Spotify: la canción que hay que buscar en YouTube.
+    cancion: Option<spotify::Cancion>,
 }
 
 /// Simultáneas al abrir la app, hasta que la interfaz mande la preferencia guardada.
@@ -562,6 +565,70 @@ fn esperar_reintento(app: &AppHandle, id: u64) -> bool {
     !cancelada
 }
 
+/// Busca en YouTube una canción de Spotify y devuelve el enlace del vídeo
+/// elegido. El proceso se apunta en `hijos` para que cancelar también lo pare.
+fn buscar_en_youtube(
+    app: &AppHandle,
+    id: u64,
+    ytdlp: &str,
+    c: &spotify::Cancion,
+) -> Result<String, String> {
+    let d = app.state::<Descargas>();
+    d.cola
+        .lock()
+        .unwrap()
+        .progreso(id, 0.0, "Buscando en YouTube…".into());
+    emitir_cola(app);
+
+    let mut cmd = Command::new(ytdlp);
+    cmd.args(["--flat-playlist", "-J", "--no-warnings"])
+        .arg(spotify::busqueda(c))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("no se pudo ejecutar «{ytdlp}»: {e}"))?;
+    let salida = child.stdout.take();
+    let errores = child.stderr.take();
+    // stderr en otro hilo: si se llenara mientras se lee stdout, se atascarían los dos.
+    let errores = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut e) = errores {
+            let _ = e.read_to_string(&mut s);
+        }
+        s
+    });
+    d.hijos.lock().unwrap().insert(id, child);
+    if d.cola.lock().unwrap().cancelando(id) {
+        if let Some(hijo) = d.hijos.lock().unwrap().get_mut(&id) {
+            let _ = hijo.kill();
+        }
+    }
+
+    let mut json = String::new();
+    if let Some(mut s) = salida {
+        let _ = s.read_to_string(&mut json);
+    }
+    let errores = errores.join().unwrap_or_default();
+    let hijo = d.hijos.lock().unwrap().remove(&id);
+    if let Some(mut hijo) = hijo {
+        let _ = hijo.wait();
+    }
+    if d.cola.lock().unwrap().cancelando(id) {
+        return Err("cancelada".into());
+    }
+    spotify::elegir(&json, c.duracion_ms).map_err(|e| {
+        let detalle = errores.trim();
+        if detalle.is_empty() {
+            e
+        } else {
+            format!("{e}\n{detalle}")
+        }
+    })
+}
+
 /// Ejecuta una descarga de la cola hasta que acaba. El error lleva las últimas
 /// líneas de la salida, que es donde yt-dlp explica qué ha pasado.
 fn descargar(app: &AppHandle, id: u64, p: &Peticion) -> Result<(), String> {
@@ -570,19 +637,34 @@ fn descargar(app: &AppHandle, id: u64, p: &Peticion) -> Result<(), String> {
             .map(|p| p.to_string_lossy().into_owned())
             .ok_or_else(|| format!("Falta {n}. Pulsa «Descargar herramientas»."))
     };
+    let ytdlp = ruta("yt-dlp")?;
+    let ffmpeg = ruta("ffmpeg")?;
     // Opcional: sin deno la descarga funciona, aunque con menos formatos.
     let deno = tools::find_deno(app).map(|p| p.to_string_lossy().into_owned());
-    let argv = ytdlp_argv(
-        &ruta("yt-dlp")?,
-        &ruta("ffmpeg")?,
+    let url = match &p.cancion {
+        Some(c) => {
+            let url = buscar_en_youtube(app, id, &ytdlp, c)?;
+            log(app, format!("[#{id}] {} → {url}", c.nombre()));
+            url
+        }
+        None => p.url.clone(),
+    };
+    let mut argv = ytdlp_argv(
+        &ytdlp,
+        &ffmpeg,
         deno.as_deref(),
-        &p.url,
+        &url,
         &p.dir,
         p.audio,
         &p.format,
         &p.bitrate,
         &p.height,
     );
+    if let Some(c) = &p.cancion {
+        // Antes del enlace, que va el último; el «-o» de Spotify pisa al general.
+        let fin = argv.len() - 1;
+        argv.splice(fin..fin, spotify::argumentos(c));
+    }
 
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..])
@@ -840,7 +922,10 @@ fn enlaces(texto: &str) -> Result<Vec<String>, String> {
     if urls.is_empty() {
         return Err("Pega una URL válida".into());
     }
-    if let Some(mala) = urls.iter().find(|u| !u.starts_with("http")) {
+    if let Some(mala) = urls
+        .iter()
+        .find(|u| !u.starts_with("http") && !u.starts_with("spotify:"))
+    {
         return Err(format!("«{}» no parece un enlace", clip(mala, 60)));
     }
     Ok(urls)
@@ -850,12 +935,16 @@ fn enlaces(texto: &str) -> Result<Vec<String>, String> {
 struct Encolado {
     nuevas: usize,
     repetidas: usize,
+    /// Enlaces que no se pudieron usar o que no entraron enteros.
+    avisos: Vec<String>,
 }
 
-/// Añade a la cola uno o varios enlaces con las mismas opciones.
+/// Añade a la cola uno o varios enlaces con las mismas opciones. Los de Spotify
+/// se convierten en una descarga por canción; leerlos supone pedir su página,
+/// así que todo va fuera del hilo de la interfaz.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn encolar(
+async fn encolar(
     app: AppHandle,
     urls: String,
     audio: bool,
@@ -864,40 +953,109 @@ fn encolar(
     height: String,
     outdir: String,
 ) -> Result<Encolado, String> {
-    let urls = enlaces(&urls)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = Peticion {
+            url: String::new(),
+            dir: PathBuf::from(&outdir),
+            audio,
+            format,
+            bitrate,
+            height,
+            cancion: None,
+        };
+        encolar_en(&app, &urls, base)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn encolar_en(app: &AppHandle, urls: &str, base: Peticion) -> Result<Encolado, String> {
+    let urls = enlaces(urls)?;
     for n in ["yt-dlp", "ffmpeg"] {
-        tools::find(&app, n)
-            .ok_or_else(|| format!("Falta {n}. Pulsa «Descargar herramientas»."))?;
+        tools::find(app, n).ok_or_else(|| format!("Falta {n}. Pulsa «Descargar herramientas»."))?;
     }
-    if audio {
-        codec_of(&format).ok_or("Formato desconocido")?;
+    if base.audio {
+        codec_of(&base.format).ok_or("Formato desconocido")?;
     }
-    let dir = PathBuf::from(&outdir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("no se pudo crear {outdir}: {e}"))?;
+    std::fs::create_dir_all(&base.dir)
+        .map_err(|e| format!("no se pudo crear {}: {e}", base.dir.display()))?;
+
+    // Lo que va a la cola, con el nombre que enseñar si ya se sabe.
+    let mut peticiones: Vec<(Peticion, Option<String>)> = Vec::new();
+    let mut avisos = Vec::new();
+    for url in urls {
+        let (tipo, id) = match spotify::enlace(&url) {
+            None => {
+                peticiones.push((
+                    Peticion {
+                        url,
+                        ..base.clone()
+                    },
+                    None,
+                ));
+                continue;
+            }
+            Some(Err(e)) => {
+                avisos.push(e);
+                continue;
+            }
+            Some(Ok(e)) => e,
+        };
+        let lista = match spotify::lista(tipo, &id) {
+            Ok(l) => l,
+            Err(e) => {
+                avisos.push(e);
+                continue;
+            }
+        };
+        if lista.cortada {
+            avisos.push(format!(
+                "De «{}» solo se han podido leer las {} primeras canciones",
+                lista.carpeta.as_deref().unwrap_or("la playlist"),
+                spotify::TOPE_PLAYLIST
+            ));
+        }
+        let dir = match &lista.carpeta {
+            Some(c) => base.dir.join(c),
+            None => base.dir.clone(),
+        };
+        for c in lista.canciones {
+            let nombre = c.nombre();
+            let p = Peticion {
+                url: c.enlace(),
+                dir: dir.clone(),
+                cancion: Some(c),
+                ..base.clone()
+            };
+            peticiones.push((p, Some(nombre)));
+        }
+    }
+    if peticiones.is_empty() {
+        return Err(avisos.join("\n"));
+    }
 
     let mut res = Encolado {
         nuevas: 0,
         repetidas: 0,
+        avisos,
     };
     {
         let d = app.state::<Descargas>();
         let mut cola = d.cola.lock().unwrap();
-        for url in urls {
-            let p = Peticion {
-                url: url.clone(),
-                dir: dir.clone(),
-                audio,
-                format: format.clone(),
-                bitrate: bitrate.clone(),
-                height: height.clone(),
-            };
-            match cola.add(&url, &outdir, p) {
-                Ok(_) => res.nuevas += 1,
+        for (p, nombre) in peticiones {
+            let (url, dir) = (p.url.clone(), p.dir.to_string_lossy().into_owned());
+            match cola.add(&url, &dir, p) {
+                Ok(id) => {
+                    res.nuevas += 1;
+                    if let Some(nombre) = nombre {
+                        cola.titulo(id, nombre, true);
+                    }
+                }
                 Err(_) => res.repetidas += 1,
             }
         }
     }
-    despachar(&app);
+    despachar(app);
     Ok(res)
 }
 

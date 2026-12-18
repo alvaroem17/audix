@@ -348,6 +348,8 @@ const SITIOS = [
   "soundcloud.com", "bandcamp.com", "mixcloud.com",
   "tiktok.com", "instagram.com", "facebook.com", "fb.watch",
   "x.com", "twitter.com",
+  // De Spotify solo se leen los datos de cada canción para buscarla en YouTube.
+  "open.spotify.com",
 ];
 
 function sePuedeBajar(url) {
@@ -449,6 +451,9 @@ $("go").onclick = async () => {
       });
       lastOut = convertOut || files[0]?.dir || "";
     } else {
+      // Los enlaces de Spotify tardan un momento en leerse.
+      $("go").disabled = true;
+      $("go").textContent = "Leyendo enlaces…";
       const r = await invoke("encolar", {
         urls: $("url").value,
         audio: $("dKind").value === "audio",
@@ -459,14 +464,19 @@ $("go").onclick = async () => {
       });
       // Vaciar el campo deja claro que ya está en la cola y listo para el siguiente.
       $("url").value = "";
+      const avisos = [...r.avisos];
       if (r.repetidas) {
-        alert(r.nuevas
+        avisos.push(r.nuevas
           ? `${r.nuevas} añadida(s). ${r.repetidas} ya estaba(n) en la cola.`
           : "Ese enlace ya está en la cola.");
       }
+      if (avisos.length) alert(avisos.join("\n"));
     }
   } catch (e) {
     alert(e);
+  } finally {
+    $("go").disabled = false;
+    render();
   }
 };
 

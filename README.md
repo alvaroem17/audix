@@ -14,6 +14,10 @@ YouTube**. Para Windows y macOS, sin instalación: descomprimes y haces doble cl
 - **Cola de descargas** — pega varios enlaces de golpe o ve añadiendo mientras bajan.
   Eliges cuántas van a la vez (de 1 a 4) y el resto espera su turno. Cada una se puede
   cancelar o reintentar por separado, y convertir sigue funcionando mientras tanto.
+- **Enlaces de Spotify** — pega el enlace de una canción, un álbum o una playlist y Audix
+  busca cada canción en YouTube. El archivo lleva el título, los artistas y el álbum
+  tal como aparecen en Spotify. De Spotify no se descarga ningún audio (ver
+  [Aviso legal](#aviso-legal)).
 
 ## Descargas
 
@@ -76,6 +80,14 @@ como parte del producto, no como un detalle:
 - Si una descarga falla con un `403` u otro error conocido, lo traduce a qué hacer en vez
   de dejar el mensaje en crudo.
 
+### Enlaces de Spotify
+
+Audix lee los datos de las canciones de la página pública que Spotify ofrece para
+incrustar su reproductor, sin cuenta ni claves. Busca cada una en YouTube con yt-dlp y,
+de los primeros resultados, se queda con el primero cuya duración se parezca a la de
+Spotify, para no bajar versiones en directo o alargadas. El título, los artistas y el
+álbum de Spotify van al nombre del archivo y a sus etiquetas.
+
 ## Desarrollo
 
 Hecho con [Tauri 2](https://tauri.app): backend en Rust, interfaz en HTML, CSS y
@@ -116,12 +128,29 @@ versión de la etiqueta se escribe sola en `tauri.conf.json` y `Cargo.toml`.
 
 ## Lo que no hace
 
-- **Spotify** no entra. Su DRM impide descargar sus audios y lo que hacen otras
-  herramientas es leer la playlist y bajar cada canción de YouTube; se puede añadir, pero
-  de momento está fuera.
+- **No descarga audio de Spotify.** Sus canciones van protegidas con DRM y Audix no lo
+  toca: de un enlace de Spotify solo lee el título, los artistas y la duración de cada
+  canción, y el audio sale de YouTube. Por eso la calidad es la de YouTube.
+- **Playlists de Spotify de más de 100 canciones**: solo entran las 100 primeras, que es
+  lo que trae la página pública de la que se leen. Audix avisa cuando pasa.
 - **Linux** no está entre los objetivos. El código compila y funciona, pero no se publican
   binarios porque Tauri necesita `webkit2gtk` instalado en el sistema.
 - Un solo trabajo a la vez: la cola de conversión va archivo por archivo.
+
+## Aviso legal
+
+Audix es un proyecto personal e independiente. **No tiene relación con Spotify, YouTube,
+Google ni ninguna otra web de la que se pueda descargar, ni está respaldado o aprobado por
+ellas.** Sus nombres y marcas pertenecen a sus dueños y aquí solo se usan para decir con
+qué enlaces funciona la app.
+
+- Audix no aloja ni distribuye contenido: descarga, con [yt-dlp](https://github.com/yt-dlp/yt-dlp),
+  lo que cada usuario le pide.
+- De Spotify no descarga audio ni salta ninguna protección. Solo lee datos públicos de la
+  canción (título, artistas, duración) para buscarla en YouTube. Si Spotify cambia esa
+  página, esta función puede dejar de funcionar.
+- Está pensada para uso personal. Cada usuario es responsable de lo que descarga y de
+  respetar los derechos de autor y las condiciones de uso de cada servicio.
 
 ## Licencia
 
